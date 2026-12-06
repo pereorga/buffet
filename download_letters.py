@@ -86,7 +86,191 @@ HTML_ATTRIBUTES = {
     "th": {"colspan", "rowspan", "scope"},
 }
 IMAGE_TYPES = {"image/gif": "gif", "image/jpeg": "jpg", "image/png": "png"}
+INLINE_TAGS = {"a", "b", "em", "i", "s", "small", "span", "strong", "sub", "sup", "u"}
 TABLE_CHAR_LIMIT = 18000
+SPACES = re.compile(r"[ \t\u00a0]+")
+DOT_LEADER = re.compile(r"(?:\.\s*){5,}")
+RULE_LINE = re.compile(r"^\s*[-=_]{2,}(\s{2,}[-=_]{2,})+\s*$")
+WIDE_GAP = re.compile(r"\S {3,}\S")
+COLUMN_GAP = re.compile(r"\S {2,}\S")
+NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def collect_segments(node, fmt, segments):
+    tag = node.tag if isinstance(node.tag, str) else ""
+    if tag == "br":
+        segments.append(("\n", fmt))
+        return
+    if tag in INLINE_TAGS:
+        fmt = fmt + ((tag, tuple(sorted(node.attrib.items()))),)
+    if node.text:
+        segments.append((node.text, fmt))
+    for child in node:
+        collect_segments(child, fmt, segments)
+        if child.tail:
+            segments.append((child.tail, fmt))
+
+
+def segments_to_lines(segments):
+    lines = [[]]
+    for text, fmt in segments:
+        for index, part in enumerate(text.split("\n")):
+            if index:
+                lines.append([])
+            if part:
+                lines[-1].append((part, fmt))
+    return lines
+
+
+def line_text(line):
+    return "".join(text for text, _ in line)
+
+
+def is_tabular(line):
+    text = line.replace("\u00a0", " ")
+    if DOT_LEADER.search(text) or RULE_LINE.match(text):
+        return True
+    if len(WIDE_GAP.findall(text)) >= 2:
+        return True
+    return len(COLUMN_GAP.findall(text)) >= 2 and len(NUMBER.findall(text)) >= 2
+
+
+def normalize_line(line):
+    normalized = [(SPACES.sub(" ", text), fmt) for text, fmt in line]
+    normalized = [(text, fmt) for text, fmt in normalized if text]
+    if normalized:
+        normalized[0] = (normalized[0][0].lstrip(), normalized[0][1])
+        normalized[-1] = (normalized[-1][0].rstrip(), normalized[-1][1])
+    return [(text, fmt) for text, fmt in normalized if text]
+
+
+def append_nodes(target, source):
+    if source.text:
+        if len(target):
+            target[-1].tail = (target[-1].tail or "") + source.text
+        else:
+            target.text = (target.text or "") + source.text
+    for child in list(source):
+        source.remove(child)
+        target.append(child)
+
+
+def inline_element(segments):
+    holder = etree.Element("span")
+    merged = []
+    for text, fmt in segments:
+        if not text:
+            continue
+        if merged and merged[-1][1] == fmt:
+            merged[-1] = (merged[-1][0] + text, fmt)
+        else:
+            merged.append((text, fmt))
+    for text, fmt in merged:
+        element = None
+        for tag, attributes in reversed(fmt):
+            wrapper = etree.Element(tag, dict(attributes))
+            if element is None:
+                wrapper.text = text
+            else:
+                wrapper.append(element)
+            element = wrapper
+        if element is None:
+            if len(holder):
+                holder[-1].tail = (holder[-1].tail or "") + text
+            else:
+                holder.text = (holder.text or "") + text
+        else:
+            holder.append(element)
+    return holder
+
+
+def paragraph_block(lines):
+    combined = []
+    for line in lines:
+        normalized = normalize_line(line)
+        if not normalized:
+            continue
+        if combined:
+            previous = combined[-1][0]
+            first = normalized[0][0]
+            separator = "" if previous.endswith("-") and first[:1].islower() else " "
+            combined.append((separator, ()))
+        combined.extend(normalized)
+    paragraph = etree.Element("p")
+    append_nodes(paragraph, inline_element(combined))
+    return paragraph
+
+
+def preformatted_block(lines):
+    while lines and not line_text(lines[-1]).strip():
+        lines.pop()
+    while lines and not line_text(lines[0]).strip():
+        lines.pop(0)
+    combined = []
+    for line in lines:
+        if combined:
+            combined.append(("\n", ()))
+        combined.extend(line)
+    block = etree.Element("pre")
+    append_nodes(block, inline_element(combined))
+    if len(block):
+        block[-1].tail = (block[-1].tail or "") + "\n"
+    else:
+        block.text = (block.text or "") + "\n"
+    return block
+
+
+def reflow_pre(root):
+    for pre in list(root.iter("pre")):
+        segments = []
+        collect_segments(pre, (), segments)
+        lines = segments_to_lines(segments)
+        kinds = []
+        for line in lines:
+            if not line_text(line).strip():
+                kinds.append("blank")
+            elif is_tabular(line_text(line)):
+                kinds.append("table")
+            else:
+                kinds.append("prose")
+        blocks = []
+        index = 0
+        total = len(lines)
+        while index < total:
+            if kinds[index] == "blank":
+                index += 1
+                continue
+            if kinds[index] == "table":
+                start = index
+                while index < total:
+                    if kinds[index] == "table":
+                        index += 1
+                    elif kinds[index] == "blank":
+                        following = index
+                        while following < total and kinds[following] == "blank":
+                            following += 1
+                        if following < total and kinds[following] == "table":
+                            index = following
+                        else:
+                            break
+                    else:
+                        break
+                blocks.append(preformatted_block(lines[start:index]))
+                continue
+            start = index
+            while index < total and kinds[index] == "prose":
+                index += 1
+            blocks.append(paragraph_block(lines[start:index]))
+        if not blocks:
+            pre.drop_tree()
+            continue
+        parent = pre.getparent()
+        position = parent.index(pre)
+        tail = pre.tail or ""
+        parent.remove(pre)
+        for offset, block in enumerate(blocks):
+            parent.insert(position + offset, block)
+        blocks[-1].tail = (blocks[-1].tail or "") + tail
 
 
 def table_rows(table):
@@ -112,9 +296,12 @@ def unwrap_table(table):
                 cell.remove(child)
                 block.append(child)
         blocks.append(block)
+    tail = table.tail or ""
     parent.remove(table)
     for offset, block in enumerate(blocks):
         parent.insert(position + offset, block)
+    if blocks:
+        blocks[-1].tail = (blocks[-1].tail or "") + tail
 
 
 def split_table(table, limit):
@@ -137,14 +324,18 @@ def split_table(table, limit):
 
     parent = table.getparent()
     position = parent.index(table)
+    tail = table.tail or ""
     for row in rows:
         row.getparent().remove(row)
     parent.remove(table)
+    last = None
     for offset, chunk in enumerate(chunks):
         split = etree.Element("table")
         for row in chunk:
             split.append(row)
         parent.insert(position + offset, split)
+        last = split
+    last.tail = (last.tail or "") + tail
     return True
 
 
@@ -306,6 +497,7 @@ class Book:
                 element.set("src", image_path)
                 element.set("alt", element.get("alt", ""))
 
+        reflow_pre(body)
         reflow_tables(body)
         content = html.tostring(body, method="xml", encoding="unicode")
         self.add_chapter(year, content)
