@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import pymupdf
-from lxml import html
+from lxml import etree, html
 
 from pdf_letters import pdf_content
 
@@ -86,6 +86,84 @@ HTML_ATTRIBUTES = {
     "th": {"colspan", "rowspan", "scope"},
 }
 IMAGE_TYPES = {"image/gif": "gif", "image/jpeg": "jpg", "image/png": "png"}
+TABLE_CHAR_LIMIT = 18000
+
+
+def table_rows(table):
+    return table.xpath("./tr | ./tbody/tr | ./thead/tr | ./tfoot/tr")
+
+
+def table_columns(table):
+    return max((len(row.xpath("./td | ./th")) for row in table_rows(table)), default=0)
+
+
+def unwrap_table(table):
+    parent = table.getparent()
+    position = parent.index(table)
+    blocks = []
+    for row in table_rows(table):
+        cells = row.xpath("./td | ./th")
+        block = etree.Element("div")
+        if cells:
+            cell = cells[0]
+            if cell.text:
+                block.text = cell.text
+            for child in list(cell):
+                cell.remove(child)
+                block.append(child)
+        blocks.append(block)
+    parent.remove(table)
+    for offset, block in enumerate(blocks):
+        parent.insert(position + offset, block)
+
+
+def split_table(table, limit):
+    rows = table_rows(table)
+    chunks = []
+    chunk = []
+    size = 0
+    for row in rows:
+        length = len(row.text_content())
+        if chunk and size + length > limit:
+            chunks.append(chunk)
+            chunk = []
+            size = 0
+        chunk.append(row)
+        size += length
+    if chunk:
+        chunks.append(chunk)
+    if len(chunks) < 2:
+        return False
+
+    parent = table.getparent()
+    position = parent.index(table)
+    for row in rows:
+        row.getparent().remove(row)
+    parent.remove(table)
+    for offset, chunk in enumerate(chunks):
+        split = etree.Element("table")
+        for row in chunk:
+            split.append(row)
+        parent.insert(position + offset, split)
+    return True
+
+
+def reflow_tables(root, limit=TABLE_CHAR_LIMIT):
+    while True:
+        large = [
+            table for table in root.iter("table") if len(table.text_content()) > limit
+        ]
+        if not large:
+            return
+        table = large[0]
+        if table_columns(table) <= 1:
+            unwrap_table(table)
+        elif not split_table(table, limit):
+            print(
+                f"Warning: table exceeds {limit} characters and cannot be split",
+                file=sys.stderr,
+            )
+            return
 
 
 def download(url):
@@ -228,6 +306,7 @@ class Book:
                 element.set("src", image_path)
                 element.set("alt", element.get("alt", ""))
 
+        reflow_tables(body)
         content = html.tostring(body, method="xml", encoding="unicode")
         self.add_chapter(year, content)
 

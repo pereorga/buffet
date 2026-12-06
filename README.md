@@ -1,6 +1,6 @@
 # Berkshire Hathaway shareholder letters
 
-Build a single EPUB from the [official shareholder letter archive](https://www.berkshirehathaway.com/letters/letters.html). The table of contents lists the letters by year, oldest first. Prose from both HTML and PDF letters is searchable and reflows to fit the screen. The PDF converter embeds detected charts, tables, and image-only pages as losslessly optimized PNGs at 180 dpi to preserve labels and column alignment while keeping the EPUB smaller.
+Build a single EPUB from the [official shareholder letter archive](https://www.berkshirehathaway.com/letters/letters.html). The table of contents lists the letters by year, oldest first. Prose from both HTML and PDF letters is searchable and reflows to fit the screen. Oversized layout tables in the HTML letters are flattened or split so Send to Kindle keeps the book reflowable instead of delivering it in a fixed layout (error E016). The PDF converter embeds detected charts, tables, and image-only pages as losslessly optimized PNGs at 180 dpi to preserve labels and column alignment while keeping the EPUB smaller.
 
 With Python 3.10 or later and an internet connection, run:
 
