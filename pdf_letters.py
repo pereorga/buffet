@@ -2,11 +2,13 @@
 
 import re
 from dataclasses import dataclass
+from io import BytesIO
 from itertools import pairwise
 from statistics import median
 from xml.sax.saxutils import escape
 
 import pymupdf
+from PIL import Image, ImageChops
 
 XML_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 DOT_LEADER = re.compile(r"\.(?:\s*\.){3}")
@@ -152,6 +154,18 @@ def paragraph_markup(lines):
     return "".join(parts)
 
 
+def encode_png(image, dpi):
+    grayscale = image.convert("L")
+    if not ImageChops.difference(image, grayscale.convert("RGB")).getbbox():
+        image = grayscale
+    elif image.getcolors(256) is not None:
+        image = image.quantize(dither=Image.Dither.NONE)
+
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True, dpi=dpi)
+    return output.getvalue()
+
+
 def page_items(page, add_image):
     # Text and graphics coordinates are unrotated in PyMuPDF.
     page.set_rotation(0)
@@ -185,8 +199,12 @@ def page_items(page, add_image):
             label = f"Figure or table from PDF page {page.number + 1}"
             if item == page.rect:
                 label = f"PDF page {page.number + 1}"
+            pixmap = page.get_pixmap(clip=item, dpi=180)
+            image = Image.frombytes(
+                "RGB", (pixmap.width, pixmap.height), pixmap.samples
+            )
             path = add_image(
-                page.number + 1, number, page.get_pixmap(clip=item, dpi=180)
+                page.number + 1, number, encode_png(image, (pixmap.xres, pixmap.yres))
             )
             yield f'<figure><img src="{path}" alt="{label}"/></figure>'
             continue

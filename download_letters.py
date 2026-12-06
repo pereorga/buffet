@@ -232,9 +232,9 @@ class Book:
         self.add_chapter(year, content)
 
     def add_pdf(self, year, data):
-        def add_image(page, number, image):
+        def add_image(page, number, png):
             path = f"{year}-{page}-{number}.png"
-            self.add(path, image.tobytes("png"), "image/png")
+            self.add(path, png, "image/png")
             return path
 
         with pymupdf.open(stream=data, filetype="pdf") as document:
